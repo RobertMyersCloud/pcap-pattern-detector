@@ -1,7 +1,7 @@
 import argparse
 from collections import Counter
 
-from scapy.all import IP, TCP, PcapReader
+from packets import syn_attempts
 
 MIN_PORTS = 5
 MAX_WINDOW = 60
@@ -29,11 +29,8 @@ def main():
     args = parser.parse_args()
     syns = {}
 
-    with PcapReader(args.capture) as packets:
-        for pkt in packets:
-            if IP in pkt and TCP in pkt and pkt[TCP].flags & 0x12 == 0x02:
-                key = (pkt[IP].src, pkt[IP].dst)
-                syns.setdefault(key, []).append((pkt.time, pkt[TCP].dport))
+    for when, src, dst, _sport, dport, _seq in syn_attempts(args.capture):
+        syns.setdefault((src, dst), []).append((when, dport))
 
     for (src, dst), events in syns.items():
         events.sort()

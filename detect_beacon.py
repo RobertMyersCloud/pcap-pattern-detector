@@ -1,7 +1,7 @@
 import argparse
 import statistics
 
-from scapy.all import IP, TCP, PcapReader
+from packets import syn_attempts
 
 MIN_CONNECTIONS = 5
 MAX_JITTER = 0.30
@@ -14,20 +14,15 @@ def main():
     conns = {}
     retries = 0
 
-    with PcapReader(args.capture) as packets:
-        for pkt in packets:
-            if IP not in pkt or TCP not in pkt or pkt[TCP].flags & 0x12 != 0x02:
-                continue
-            ip, tcp = pkt[IP], pkt[TCP]
-            key = (ip.src, ip.dst, tcp.dport)
-            attempts = conns.setdefault(key, {})
-            # TCP retransmits the original SYN with the same initial sequence number.
-            attempt = (tcp.sport, tcp.seq)
-            if attempt in attempts:
-                retries += 1
-                attempts[attempt] = min(attempts[attempt], pkt.time)
-            else:
-                attempts[attempt] = pkt.time
+    for when, src, dst, sport, dport, seq in syn_attempts(args.capture):
+        attempts = conns.setdefault((src, dst, dport), {})
+        # TCP retransmits the original SYN with the same initial sequence number.
+        attempt = (sport, seq)
+        if attempt in attempts:
+            retries += 1
+            attempts[attempt] = min(attempts[attempt], when)
+        else:
+            attempts[attempt] = when
 
     for (src, dst, dport), attempts in conns.items():
         if len(attempts) < MIN_CONNECTIONS:
