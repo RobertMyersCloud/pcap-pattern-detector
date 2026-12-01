@@ -224,7 +224,7 @@ I restructured the project so it can grow past two detectors without copying cod
 
 Before changing any code, I locked in a baseline:
 
-1. Confirmed the seven saved captures by SHA-256, and confirmed scapy 2.8.0.
+1. Hashed the seven saved captures (SHA-256) in both copies I keep and confirmed the two sets were identical, and confirmed the environment loads scapy 2.8.0.
 2. Ran both detectors on all seven captures and compared the 14 outputs with the outputs from the earlier retest. All 14 matched, so the published results still reproduce.
 3. Saved those 14 outputs as `tests/expected/` and wrote a test that compares every run against them line for line.
 4. Proved the test can fail. I set the jitter threshold back to 10% on purpose. Four checks failed, exactly the four captures that print a threshold, and the jittered beacon's verdict flipped. Then I restored the code from git and the test passed again.
