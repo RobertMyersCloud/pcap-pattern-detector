@@ -43,12 +43,31 @@ It prints the measurement for every stream it checks, flagged or not.
 
 ```powershell
 py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-python detect_scan.py path\to\capture.pcap
-python detect_beacon.py path\to\capture.pcap
-python read_packets.py path\to\capture.pcap
+.\.venv\Scripts\python.exe pcapdetect.py path\to\capture.pcap
+```
+
+`pcapdetect.py` runs both detectors on one capture and prints a section for each. I call the environment's Python by its path instead of activating the environment, because Windows blocks the activation script under its default execution policy.
+
+Options:
+
+| Option | Default | What it changes |
+|---|---|---|
+| `--only scan` or `--only beacon` | both | Runs one detector |
+| `--min-ports` | 5 | Distinct ports in one window needed for a scan alert |
+| `--window` | 60 | Scan window length, in whole seconds |
+| `--min-connections` | 5 | Connections needed before a stream's timing is scored (3 or more) |
+| `--max-jitter` | 0.30 | Highest jitter that still counts as a beacon, as a fraction (0.30 means 30%) |
+
+Values that make no sense, like a window of 0 or a jitter of `30` instead of `0.30`, are rejected with an error instead of producing results. `-h` lists every option.
+
+The detectors also still run on their own, with the same options:
+
+```powershell
+.\.venv\Scripts\python.exe detect_scan.py path\to\capture.pcap --min-ports 6
+.\.venv\Scripts\python.exe detect_beacon.py path\to\capture.pcap --max-jitter 0.10
+.\.venv\Scripts\python.exe read_packets.py path\to\capture.pcap
 ```
 
 The scripts accept PCAP and PCAPNG files. `read_packets.py` prints each IPv4 TCP packet on one line and reports the total number of packets read.
@@ -58,10 +77,13 @@ The scripts accept PCAP and PCAPNG files. `read_packets.py` prints each IPv4 TCP
 After installing the requirements, run this from the repository root:
 
 ```powershell
-python -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The tests generate captures with Scapy in temporary directories, then run the scripts against those files. They cover the scan window boundary, distinct ports, ECN and SYN-ACK handling, beacon timing and retries, and reading PCAPNG. They require no live traffic, administrator access, or private captures.
+There are two sets of tests:
+
+- **Generated captures (`tests/test_detectors.py`).** These build small captures with Scapy in temporary directories and run the scripts against them. They cover the scan window boundary, distinct ports, ECN and SYN-ACK handling, beacon timing and retries, reading PCAPNG, each option changing the result, bad option values being rejected, and the single command. They need no live traffic, administrator access, or private captures, and they run on GitHub on every push.
+- **My saved lab captures (`tests/test_real_captures.py`).** These run both detectors and the single command on the seven captures behind the results in this README and compare the output line for line with the verified outputs in `tests/expected/`. The captures stay off GitHub because they hold MAC addresses and full network detail, so these tests skip there and run on my machine.
 
 ---
 
@@ -192,6 +214,35 @@ I reran both detectors on all seven saved captures before and after the change, 
 
 ---
 
+## Restructure: One Command and Real-Capture Tests
+
+I restructured the project so it can grow past two detectors without copying code:
+
+- **One packet reader.** `packets.py` reads the capture and hands back each SYN. Both detectors used to have their own copy of that code.
+- **Thresholds are options.** The values the results were produced with are still the defaults.
+- **One command.** `pcapdetect.py` runs either detector or both.
+
+Before changing any code, I locked in a baseline:
+
+1. Confirmed the seven saved captures by SHA-256, and confirmed scapy 2.8.0.
+2. Ran both detectors on all seven captures and compared the 14 outputs with the outputs from the earlier retest. All 14 matched, so the published results still reproduce.
+3. Saved those 14 outputs as `tests/expected/` and wrote a test that compares every run against them line for line.
+4. Proved the test can fail. I set the jitter threshold back to 10% on purpose. Four checks failed, exactly the four captures that print a threshold, and the jittered beacon's verdict flipped. Then I restored the code from git and the test passed again.
+
+Every change after that had to pass the baseline test before it was committed.
+
+### Finding: a setting that was accepted but ignored
+
+While wiring in the options, I missed three spots in the beacon detector that still used the old constants instead of the new options. Every test passed anyway. The tests only used the default values, and the defaults equal the constants, so the output didn't change. In that state, `--max-jitter 0.05` would have been accepted and then ignored.
+
+- **How I caught it:** a search for the constant names, run alongside the tests, still found them below the option definitions.
+- **Fix:** replaced the three constants with the options. Then I added tests that run each detector *with* each option and check that the result changes, plus tests that bad values are rejected.
+- **Validation:** I put the constant back on the verdict line on purpose. The new option test failed, and its output showed the detector printing a 5% threshold while flagging a 9.3% stream as a beacon. I restored the line from git and every test passed.
+
+The real-capture tests prove the defaults still reproduce the published results. The option tests prove each option actually changes something. Neither would have caught both problems on its own.
+
+---
+
 ## Limitations
 
 - **Small sample.** The threshold was tuned on one capture of each kind, in my lab, not on real network traffic.
@@ -205,18 +256,20 @@ I reran both detectors on all seven saved captures before and after the change, 
 
 ## What I'd Improve Next
 
-- One command that runs both detectors and takes the thresholds as options instead of constants in the code.
-- Tests that also run the detectors against the saved lab captures (the current tests use synthetic ones), so a code change that alters a real result is caught right away.
 - Testing against longer, mixed captures with several hosts and real background traffic.
 
 ## Files
 
 | File | Purpose |
 |---|---|
+| `pcapdetect.py` | Runs both detectors, or one with `--only`, in one command |
 | `detect_scan.py` | Scan detector |
 | `detect_beacon.py` | Beacon detector |
+| `packets.py` | Shared capture reader that hands each SYN to the detectors |
 | `read_packets.py` | Prints TCP packets from a capture, one line each |
 | `tests/test_detectors.py` | End-to-end tests with generated captures |
+| `tests/test_real_captures.py` | Compares output on my saved lab captures with the verified baseline |
+| `tests/expected/` | The 14 verified detector outputs the real-capture tests compare against |
 | `requirements.txt` | Pinned dependency: scapy 2.8.0, the version the results were produced with |
 | `.github/workflows/tests.yml` | Runs the automated tests on every push and pull request |
 | `LICENSE` | MIT License |
