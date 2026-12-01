@@ -124,5 +124,18 @@ class DetectorTests(unittest.TestCase):
         self.assertIn("Loaded 1 packets", output)
 
 
+    def test_single_command_runs_one_or_both_detectors(self):
+        frames = [packet(t, dport=p) for t, p in zip((0, 10, 20, 30, 40), range(80, 85))]
+        output = self.run_capture("pcapdetect.py", frames)
+        self.assertIn("== scan detector ==", output)
+        self.assertIn("== beacon detector ==", output)
+        self.assertIn(f"SCAN SUSPECTED: {CLIENT} -> {SERVER}", output)
+        output = self.run_capture("pcapdetect.py", frames, "--only", "beacon")
+        self.assertNotIn("== scan detector ==", output)
+        self.assertIn("== beacon detector ==", output)
+        output = self.run_capture("pcapdetect.py", frames, "--only", "scan", "--min-ports", "6")
+        self.assertIn(f"not flagged: {CLIENT} -> {SERVER}", output)
+        error = self.run_capture("pcapdetect.py", frames, "--max-jitter", "30", expected_code=2)
+        self.assertIn("must be", error)
 if __name__ == "__main__":
     unittest.main()

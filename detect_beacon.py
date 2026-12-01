@@ -7,22 +7,25 @@ MIN_CONNECTIONS = 5
 MAX_JITTER = 0.30
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Find periodic TCP connection attempts over IPv4.")
-    parser.add_argument("capture", help="Path to a PCAP or PCAPNG file")
+def add_options(parser):
     parser.add_argument("--min-connections", type=int, default=MIN_CONNECTIONS,
                         help=f"connections needed before a stream is scored (default {MIN_CONNECTIONS})")
     parser.add_argument("--max-jitter", type=float, default=MAX_JITTER,
                         help=f"highest jitter that still alerts, as a fraction (default {MAX_JITTER})")
-    args = parser.parse_args()
+
+
+def check_options(parser, args):
     if args.min_connections < 3:
         parser.error("--min-connections must be 3 or more (jitter needs at least two gaps)")
     if not 0 < args.max_jitter <= 1:
         parser.error("--max-jitter must be above 0 and at most 1 (0.30 means 30%)")
+
+
+def run(capture, args):
     conns = {}
     retries = 0
 
-    for when, src, dst, sport, dport, seq in syn_attempts(args.capture):
+    for when, src, dst, sport, dport, seq in syn_attempts(capture):
         attempts = conns.setdefault((src, dst, dport), {})
         # TCP retransmits the original SYN with the same initial sequence number.
         attempt = (sport, seq)
@@ -51,6 +54,15 @@ def main():
 
     print(f"Ignored {retries} retried SYN(s) (matching endpoints, ports, and initial sequence)")
     print(f"Checked {len(conns)} source/destination/port combination(s) that sent SYNs")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Find periodic TCP connection attempts over IPv4.")
+    parser.add_argument("capture", help="Path to a PCAP or PCAPNG file")
+    add_options(parser)
+    args = parser.parse_args()
+    check_options(parser, args)
+    run(args.capture, args)
 
 
 if __name__ == "__main__":

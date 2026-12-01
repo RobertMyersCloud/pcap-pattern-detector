@@ -8,6 +8,21 @@ CAPTURES = ROOT / "captures"
 EXPECTED = Path(__file__).resolve().parent / "expected"
 
 
+def run(*command):
+    return subprocess.run(
+        [sys.executable, *command],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def expected_lines(capture_name, detector):
+    path = EXPECTED / f"{capture_name}__{detector}.txt"
+    return path.read_text(encoding="utf-8-sig").splitlines()
+
+
 @unittest.skipUnless(CAPTURES.is_dir(), "lab captures stay local and are not on GitHub")
 class RealCaptureTests(unittest.TestCase):
     def test_outputs_match_baseline(self):
@@ -16,15 +31,23 @@ class RealCaptureTests(unittest.TestCase):
         for expected_file in expected_files:
             capture_name, detector = expected_file.stem.split("__")
             with self.subTest(capture=capture_name, detector=detector):
-                result = subprocess.run(
-                    [sys.executable, str(ROOT / f"{detector}.py"), f"captures/{capture_name}.pcap"],
-                    cwd=ROOT,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
+                result = run(str(ROOT / f"{detector}.py"), f"captures/{capture_name}.pcap")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                expected = expected_file.read_text(encoding="utf-8-sig").splitlines()
+                self.assertEqual(result.stdout.splitlines(), expected_lines(capture_name, detector))
+
+    def test_single_command_matches_baseline(self):
+        capture_names = sorted({path.stem.split("__")[0] for path in EXPECTED.glob("*.txt")})
+        self.assertEqual(len(capture_names), 7)
+        for capture_name in capture_names:
+            with self.subTest(capture=capture_name):
+                result = run(str(ROOT / "pcapdetect.py"), f"captures/{capture_name}.pcap")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = (
+                    ["== scan detector =="]
+                    + expected_lines(capture_name, "detect_scan")
+                    + ["", "== beacon detector =="]
+                    + expected_lines(capture_name, "detect_beacon")
+                )
                 self.assertEqual(result.stdout.splitlines(), expected)
 
 

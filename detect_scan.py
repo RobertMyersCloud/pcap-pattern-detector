@@ -23,20 +23,22 @@ def busiest_window(events, window):
     return best_start, best_end
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Find bursts of TCP SYNs to distinct IPv4 ports.")
-    parser.add_argument("capture", help="Path to a PCAP or PCAPNG file")
+def add_options(parser):
     parser.add_argument("--min-ports", type=int, default=MIN_PORTS,
                         help=f"distinct ports needed to alert (default {MIN_PORTS})")
     parser.add_argument("--window", type=int, default=MAX_WINDOW,
                         help=f"window length in seconds (default {MAX_WINDOW})")
-    args = parser.parse_args()
+
+
+def check_options(parser, args):
     if args.min_ports < 1 or args.window < 1:
         parser.error("--min-ports and --window must be 1 or more")
-    args = parser.parse_args()
+
+
+def run(capture, args):
     syns = {}
 
-    for when, src, dst, _sport, dport, _seq in syn_attempts(args.capture):
+    for when, src, dst, _sport, dport, _seq in syn_attempts(capture):
         syns.setdefault((src, dst), []).append((when, dport))
 
     for (src, dst), events in syns.items():
@@ -56,6 +58,15 @@ def main():
         print(f"  whole capture: {len(all_ports)} distinct ports over {capture_span:.1f} seconds")
 
     print(f"Checked {len(syns)} source/destination pair(s) that sent SYNs")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Find bursts of TCP SYNs to distinct IPv4 ports.")
+    parser.add_argument("capture", help="Path to a PCAP or PCAPNG file")
+    add_options(parser)
+    args = parser.parse_args()
+    check_options(parser, args)
+    run(args.capture, args)
 
 
 if __name__ == "__main__":
