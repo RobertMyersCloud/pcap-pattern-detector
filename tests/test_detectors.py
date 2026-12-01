@@ -21,20 +21,20 @@ def packet(time, *, sport=50000, dport=443, seq=100, flags="S", src=CLIENT, dst=
 
 
 class DetectorTests(unittest.TestCase):
-    def run_capture(self, script, frames, *, pcapng=False):
+    def run_capture(self, script, frames, *options, pcapng=False, expected_code=0):
         with tempfile.TemporaryDirectory() as temp:
             capture = Path(temp) / ("sample capture.pcapng" if pcapng else "sample capture.pcap")
             writer = wrpcapng if pcapng else wrpcap
             writer(str(capture), frames)
             result = subprocess.run(
-                [sys.executable, str(ROOT / script), str(capture)],
+                [sys.executable, str(ROOT / script), str(capture), *options],
                 cwd=temp,
                 capture_output=True,
                 text=True,
                 timeout=30,
             )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return result.stdout
+        self.assertEqual(result.returncode, expected_code, result.stderr)
+        return result.stdout if expected_code == 0 else result.stderr
 
     def test_scan_includes_boundary_and_ecn_but_ignores_syn_ack(self):
         frames = [packet(t, dport=p) for t, p in zip((0, 10, 20, 30), range(80, 84))]
@@ -83,6 +83,42 @@ class DetectorTests(unittest.TestCase):
         self.assertNotIn("BEACON SUSPECTED", output)
 
     def test_packet_reader_accepts_pcapng_path(self):
+        output = self.run_capture("read_packets.py", [packet(1)], pcapng=True)
+        self.assertIn(f"1.000000  {CLIENT}:50000 -> {SERVER}:443  S", output)
+        self.assertIn("Loaded 1 packets", output)
+
+    def test_scan_options_change_the_threshold_and_window(self):
+        frames = [packet(t, dport=p) for t, p in zip((0, 10, 20, 30, 40), range(80, 85))]
+        self.assertIn("SCAN SUSPECTED", self.run_capture("detect_scan.py", frames))
+        output = self.run_capture("detect_scan.py", frames, "--min-ports", "6")
+        self.assertIn(f"not flagged: {CLIENT} -> {SERVER}", output)
+        self.assertIn("(alert at 6+ ports within 60s)", output)
+        output = self.run_capture("detect_scan.py", frames, "--window", "30")
+        self.assertIn("busiest window: 4 distinct ports in 30.0 seconds", output)
+        self.assertIn("(alert at 5+ ports within 30s)", output)
+
+    def test_beacon_options_change_the_threshold_and_minimum(self):
+        frames = [packet(t, sport=50000 + i) for i, t in enumerate((0, 10, 21, 30, 41))]
+        self.assertIn("BEACON SUSPECTED", self.run_capture("detect_beacon.py", frames))
+        output = self.run_capture("detect_beacon.py", frames, "--max-jitter", "0.05")
+        self.assertIn(f"not flagged: {CLIENT} -> {SERVER}:443", output)
+        self.assertIn("jitter 9.3% (threshold 5%)", output)
+        output = self.run_capture("detect_beacon.py", frames, "--min-connections", "6")
+        self.assertNotIn(CLIENT, output)
+        self.assertIn("Checked 1 source/destination/port combination(s)", output)
+
+    def test_invalid_options_are_rejected(self):
+        bad_options = (
+            ("detect_scan.py", "--min-ports", "0"),
+            ("detect_scan.py", "--window", "0"),
+            ("detect_beacon.py", "--min-connections", "2"),
+            ("detect_beacon.py", "--max-jitter", "30"),
+        )
+        for script, option, value in bad_options:
+            with self.subTest(option=option, value=value):
+                error = self.run_capture(script, [packet(1)], option, value, expected_code=2)
+                self.assertIn("must be", error)
+
         output = self.run_capture("read_packets.py", [packet(1)], pcapng=True)
         self.assertIn(f"1.000000  {CLIENT}:50000 -> {SERVER}:443  S", output)
         self.assertIn("Loaded 1 packets", output)

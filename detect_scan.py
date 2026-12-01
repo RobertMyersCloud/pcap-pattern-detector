@@ -7,12 +7,12 @@ MIN_PORTS = 5
 MAX_WINDOW = 60
 
 
-def busiest_window(events):
+def busiest_window(events, window):
     """Return the indices of the earliest window with the most distinct ports."""
     counts = Counter()
     end = best_start = best_end = best_count = 0
     for start, (start_time, start_port) in enumerate(events):
-        while end < len(events) and events[end][0] - start_time <= MAX_WINDOW:
+        while end < len(events) and events[end][0] - start_time <= window:
             counts[events[end][1]] += 1
             end += 1
         if len(counts) > best_count:
@@ -26,6 +26,13 @@ def busiest_window(events):
 def main():
     parser = argparse.ArgumentParser(description="Find bursts of TCP SYNs to distinct IPv4 ports.")
     parser.add_argument("capture", help="Path to a PCAP or PCAPNG file")
+    parser.add_argument("--min-ports", type=int, default=MIN_PORTS,
+                        help=f"distinct ports needed to alert (default {MIN_PORTS})")
+    parser.add_argument("--window", type=int, default=MAX_WINDOW,
+                        help=f"window length in seconds (default {MAX_WINDOW})")
+    args = parser.parse_args()
+    if args.min_ports < 1 or args.window < 1:
+        parser.error("--min-ports and --window must be 1 or more")
     args = parser.parse_args()
     syns = {}
 
@@ -34,16 +41,16 @@ def main():
 
     for (src, dst), events in syns.items():
         events.sort()
-        start, end = busiest_window(events)
+        start, end = busiest_window(events, args.window)
         best_ports = {events[i][1] for i in range(start, end)}
         best_span = events[end - 1][0] - events[start][0]
         all_ports = {port for _, port in events}
         capture_span = events[-1][0] - events[0][0]
-        verdict = "SCAN SUSPECTED" if len(best_ports) >= MIN_PORTS else "not flagged"
+        verdict = "SCAN SUSPECTED" if len(best_ports) >= args.min_ports else "not flagged"
         print(f"{verdict}: {src} -> {dst}")
         print(
             f"  busiest window: {len(best_ports)} distinct ports in {best_span:.1f} seconds "
-            f"(alert at {MIN_PORTS}+ ports within {MAX_WINDOW}s)"
+            f"(alert at {args.min_ports}+ ports within {args.window}s)"
         )
         print(f"  ports in that window: {sorted(best_ports)}")
         print(f"  whole capture: {len(all_ports)} distinct ports over {capture_span:.1f} seconds")
