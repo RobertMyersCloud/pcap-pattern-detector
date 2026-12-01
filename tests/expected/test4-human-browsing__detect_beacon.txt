@@ -1,0 +1,5 @@
+﻿not flagged: 10.10.20.102 -> 10.10.30.10:65002
+  37 connections, every 1.89s on average
+  spread 2.421s, jitter 128.2% (threshold 30%)
+Ignored 0 retried SYN(s) (matching endpoints, ports, and initial sequence)
+Checked 1 source/destination/port combination(s) that sent SYNs

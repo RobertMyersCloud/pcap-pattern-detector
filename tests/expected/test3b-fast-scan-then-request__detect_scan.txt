@@ -1,0 +1,5 @@
+﻿SCAN SUSPECTED: 10.10.20.102 -> 10.10.30.10
+  busiest window: 11 distinct ports in 16.2 seconds (alert at 5+ ports within 60s)
+  ports in that window: [21, 23, 25, 53, 80, 110, 443, 445, 3389, 8080, 65000]
+  whole capture: 12 distinct ports over 108.8 seconds
+Checked 1 source/destination pair(s) that sent SYNs

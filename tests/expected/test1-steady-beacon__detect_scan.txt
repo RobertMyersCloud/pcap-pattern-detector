@@ -1,0 +1,5 @@
+﻿not flagged: 10.10.20.102 -> 10.10.30.10
+  busiest window: 1 distinct ports in 50.3 seconds (alert at 5+ ports within 60s)
+  ports in that window: [65002]
+  whole capture: 1 distinct ports over 110.5 seconds
+Checked 1 source/destination pair(s) that sent SYNs

@@ -1,0 +1,5 @@
+﻿BEACON SUSPECTED: 10.10.20.102 -> 10.10.30.10:65002
+  12 connections, every 10.81s on average
+  spread 1.801s, jitter 16.7% (threshold 30%)
+Ignored 0 retried SYN(s) (matching endpoints, ports, and initial sequence)
+Checked 1 source/destination/port combination(s) that sent SYNs
