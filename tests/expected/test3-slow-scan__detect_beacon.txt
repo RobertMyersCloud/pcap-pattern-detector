@@ -1,0 +1,2 @@
+﻿Ignored 10 retried SYN(s) (matching endpoints, ports, and initial sequence)
+Checked 11 source/destination/port combination(s) that sent SYNs
