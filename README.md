@@ -36,6 +36,7 @@ A beacon is one host connecting to the same service over and over at a steady in
 - Alerts when jitter is **30% or less**.
 - A SYN with the same source and destination IPs, ports, and initial TCP sequence number as another SYN in the capture counts as a retry. The detector keeps the earliest timestamp for that attempt and reports how many repeats it ignored.
 - If all attempts in a group share one timestamp, there is no measurable interval and the detector skips scoring that group.
+- Destinations in an allowlist file (`--allow`) are still measured and printed, but their alerts are reported as `allowed (allowlist)`. See [Allowlist for Known Periodic Traffic](#allowlist-for-known-periodic-traffic).
 
 It prints the measurement for every stream it checks, flagged or not.
 
@@ -59,8 +60,17 @@ Options:
 | `--window` | 60 | Scan window length, in whole seconds |
 | `--min-connections` | 5 | Connections needed before a stream's timing is scored (3 or more) |
 | `--max-jitter` | 0.30 | Highest jitter that still counts as a beacon, as a fraction (0.30 means 30%) |
+| `--allow FILE` | none | Known periodic destinations, one `DST` or `DST:PORT` per line. Matching beacon alerts are reported as allowed |
 
 Values that make no sense, like a window of 0 or a jitter of `30` instead of `0.30`, are rejected with an error instead of producing results. `-h` lists every option.
+
+Allowlist files take one entry per line, and `#` starts a comment, so each entry can carry its reason:
+
+```text
+# Known periodic traffic
+198.51.100.20:443   # vendor update check, this port only
+203.0.113.5         # monitoring server, any port
+```
 
 The detectors also still run on their own, with the same options:
 
@@ -82,7 +92,7 @@ After installing the requirements, run this from the repository root:
 
 There are two sets of tests:
 
-- **Generated captures (`tests/test_detectors.py`).** These build small captures with Scapy in temporary directories and run the scripts against them. They cover the scan window boundary, distinct ports, ECN and SYN-ACK handling, beacon timing and retries, reading PCAPNG, each option changing the result, bad option values being rejected, and the single command. They need no live traffic, administrator access, or private captures, and they run on GitHub on every push.
+- **Generated captures (`tests/test_detectors.py`).** These build small captures with Scapy in temporary directories and run the scripts against them. They cover the scan window boundary, distinct ports, ECN and SYN-ACK handling, beacon timing and retries, reading PCAPNG, each option changing the result, bad option values being rejected, the single command, and the allowlist (matching, comments, and bad files). They need no live traffic, administrator access, or private captures, and they run on GitHub on every push.
 - **My saved lab captures (`tests/test_real_captures.py`).** These run both detectors and the single command on the seven captures behind the results in this README and compare the output line for line with the verified outputs in `tests/expected/`. The captures stay off GitHub because they hold MAC addresses and full network detail, so these tests skip there and run on my machine.
 
 ---
@@ -243,10 +253,45 @@ The real-capture tests prove the defaults still reproduce the published results.
 
 ---
 
+## Allowlist for Known Periodic Traffic
+
+My periodic-traffic capture is legitimate traffic, and the beacon detector flags it at 0.1% jitter. That's the detector working, but a known service that alerts every day trains an analyst to ignore alerts. `--allow` takes a file of destinations that are known to be periodic.
+
+How it works:
+
+- **Allowed streams still print.** The verdict changes to `allowed (allowlist)` and the measurements stay on screen. Hiding them would mean a beacon to an allowlisted host leaves no trace in the output.
+- **Only alerts change.** A stream that wasn't going to alert stays `not flagged`.
+- **A summary line counts what the allowlist suppressed.** It only prints when `--allow` is used, so normal output doesn't change.
+- **Entries can be narrow.** `DST:PORT` covers one port. A bare `DST` covers every port on that host.
+- **Bad files stop the run.** A missing file, a bad address, or a bad port is rejected before the capture is read, and the error names the line.
+
+Result on the periodic-traffic capture, with one entry for `10.10.30.100:65002`:
+
+```text
+== beacon detector ==
+allowed (allowlist): 10.10.20.102 -> 10.10.30.100:65002
+  6 connections, every 10.04s on average
+  spread 0.006s, jitter 0.1% (threshold 30%)
+Ignored 0 retried SYN(s) (matching endpoints, ports, and initial sequence)
+Checked 1 source/destination/port combination(s) that sent SYNs
+Allowlist captures\allowlist-lab.txt: 1 stream(s) that would have alerted were allowed
+```
+
+The connection count, interval, spread, and jitter match the published result exactly. Only the verdict changed.
+
+Validation:
+
+- All 14 baseline outputs still match line for line, because nothing new prints without `--allow`.
+- Two new tests run on GitHub with generated captures. One checks that a `DST:PORT` entry allows only that port, a bare `DST` allows every port on the host, and a stream that wasn't alerting stays `not flagged`. The other checks that a missing file, a bad address, and bad ports are rejected with the right line number.
+- I broke the matching on purpose by checking the source address instead of the destination. The allowlist test failed, and the output's summary line read `0 stream(s) that would have alerted were allowed`. I restored the file from git and all 13 tests passed.
+
+---
+
 ## Limitations
 
 - **Small sample.** The threshold was tuned on one capture of each kind, in my lab, not on real network traffic.
-- **Legitimate scheduled traffic will be flagged.** Update checks, health monitors, and polling agents really are periodic. A beacon alert is a lead for an analyst, not a verdict.
+- **Legitimate scheduled traffic will be flagged** unless it is allowlisted. Update checks, health monitors, and polling agents really are periodic. A beacon alert is a lead for an analyst, not a verdict.
+- **An allowlist is trust.** A beacon to an allowlisted destination doesn't alert. The printed measurements and the summary count are the only signs, so every entry needs a reason and a periodic review.
 - **Beacons that change destination or port** are split into separate streams and may never reach 5 connections in one.
 - **Scans slower than one probe per 15 seconds** are not flagged, and neither are scans spread across many source addresses, since each source/target pair is judged on its own.
 - **TCP over IPv4 only.** UDP, ICMP, and IPv6 are ignored.
