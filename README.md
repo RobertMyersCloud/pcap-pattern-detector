@@ -2,10 +2,10 @@
 
 [![tests](https://github.com/RobertMyersCloud/pcap-pattern-detector/actions/workflows/tests.yml/badge.svg)](https://github.com/RobertMyersCloud/pcap-pattern-detector/actions/workflows/tests.yml)
 
-Two small Python detectors that read a packet capture and flag two behaviors: **port scanning** and **beacon-like periodic connections**. I wrote them to find in code what I had first found by hand in my [packet analysis lab](https://github.com/RobertMyersCloud/packet-analysis-lab), then tested them on fresh traffic from my own lab range, including traffic built to get past them.
+Three small Python detectors that read a packet capture and flag three behaviors: **port scanning**, **beacon-like periodic connections**, and **data tunneled out through DNS queries**. I wrote the first two to find in code what I had first found by hand in my [packet analysis lab](https://github.com/RobertMyersCloud/packet-analysis-lab), then tested them on fresh traffic from my own lab range, including traffic built to get past them. The DNS detector came later and was tested the same way: a tunnel run on my range, plus my own everyday DNS as the false-positive check.
 
 ## At a Glance
-- **What I did:** Wrote a scan detector and a beacon detector in Python with scapy, generated new test traffic between two lab hosts, and recorded what each detector caught, missed, and got wrong.
+- **What I did:** Wrote a scan detector, a beacon detector, and a DNS tunneling detector in Python with scapy, generated new test traffic on my lab range, and recorded what each detector caught, missed, and got wrong.
 - **What it shows:** Turning a manual packet-analysis finding into a repeatable detection rule, then testing that rule against traffic it wasn't built around and tuning it from measured results.
 - **What I found:** The first scan detector could be hidden by a single later connection, because it measured a host's whole time in the capture instead of a time window. The beacon detector counted retried SYNs as new connections. Both are fixed, and each fix was checked against the earlier results so nothing that worked before broke.
 - **Why it matters for detection and response:** A rule that has only been tested on the traffic it was written for hasn't really been tested. Most of the useful findings here came from the tests built to make the detectors fail.
@@ -40,6 +40,18 @@ A beacon is one host connecting to the same service over and over at a steady in
 
 It prints the measurement for every stream it checks, flagged or not.
 
+### DNS tunneling detector (`detect_dns.py`)
+
+DNS tunneling hides data in the names being looked up. Each query carries a chunk of encoded data as a subdomain of a domain the attacker controls, so the data leaves through a protocol most networks let out.
+
+- Reads IPv4 UDP queries sent to port 53. Responses are skipped, and so are ICMP errors that carry a copy of a query.
+- Groups queries by source host and parent domain, the last two labels of the name (`abc.def.exfil.lab` → `exfil.lab`).
+- Counts the **unique subdomains** under each parent domain and their **average length**. Names are lowercased first, because some resolvers randomize letter case and that would inflate the unique count on normal traffic.
+- Alerts when a pair has **20 or more unique subdomains** and an **average length of 25 or more**. Either condition alone has an innocent cause. Content networks create many short unique names, and some legitimate names are long. A tunnel needs both, because it pushes a lot of data through a channel that only carries names.
+- Reports how many queries asked for TXT or NULL records, two record types tunnels often use. That share is printed but doesn't decide the verdict yet.
+
+It prints the measurement for every source and domain pair, flagged or not.
+
 ## Usage
 
 ```powershell
@@ -49,18 +61,20 @@ py -m venv .venv
 .\.venv\Scripts\python.exe pcapdetect.py path\to\capture.pcap
 ```
 
-`pcapdetect.py` runs both detectors on one capture and prints a section for each. I call the environment's Python by its path instead of activating the environment, because Windows blocks the activation script under its default execution policy.
+`pcapdetect.py` runs all three detectors on one capture and prints a section for each. I call the environment's Python by its path instead of activating the environment, because Windows blocks the activation script under its default execution policy.
 
 Options:
 
 | Option | Default | What it changes |
 |---|---|---|
-| `--only scan` or `--only beacon` | both | Runs one detector |
+| `--only scan`, `--only beacon`, or `--only dns` | all | Runs one detector |
 | `--min-ports` | 5 | Distinct ports in one window needed for a scan alert |
 | `--window` | 60 | Scan window length, in whole seconds |
 | `--min-connections` | 5 | Connections needed before a stream's timing is scored (3 or more) |
 | `--max-jitter` | 0.30 | Highest jitter that still counts as a beacon, as a fraction (0.30 means 30%) |
 | `--allow FILE` | none | Known periodic destinations, one `DST` or `DST:PORT` per line. Matching beacon alerts are reported as allowed |
+| `--min-unique` | 20 | Unique subdomains under one domain needed for a DNS tunnel alert (2 or more) |
+| `--min-length` | 25 | Average subdomain length, in characters, needed for a DNS tunnel alert |
 
 Values that make no sense, like a window of 0 or a jitter of `30` instead of `0.30`, are rejected with an error instead of producing results. `-h` lists every option.
 
@@ -77,6 +91,7 @@ The detectors also still run on their own, with the same options:
 ```powershell
 .\.venv\Scripts\python.exe detect_scan.py path\to\capture.pcap --min-ports 6
 .\.venv\Scripts\python.exe detect_beacon.py path\to\capture.pcap --max-jitter 0.10
+.\.venv\Scripts\python.exe detect_dns.py path\to\capture.pcap --min-unique 30
 .\.venv\Scripts\python.exe read_packets.py path\to\capture.pcap
 ```
 
@@ -92,8 +107,8 @@ After installing the requirements, run this from the repository root:
 
 There are two sets of tests:
 
-- **Generated captures (`tests/test_detectors.py`).** These build small captures with Scapy in temporary directories and run the scripts against them. They cover the scan window boundary, distinct ports, ECN and SYN-ACK handling, beacon timing and retries, reading PCAPNG, each option changing the result, bad option values being rejected, the single command, and the allowlist (matching, comments, and bad files). They need no live traffic, administrator access, or private captures, and they run on GitHub on every push.
-- **My saved lab captures (`tests/test_real_captures.py`).** These run both detectors and the single command on the seven captures behind the results in this README and compare the output line for line with the verified outputs in `tests/expected/`. The captures stay off GitHub because they hold MAC addresses and full network detail, so these tests skip there and run on my machine.
+- **Generated captures (`tests/test_detectors.py`).** These build small captures with Scapy in temporary directories and run the scripts against them. They cover the scan window boundary, distinct ports, ECN and SYN-ACK handling, beacon timing and retries, reading PCAPNG, each option changing the result, bad option values being rejected, the single command, the allowlist (matching, comments, and bad files), and the DNS detector (tunnels flagged, both conditions required, letter case ignored, options, and only real queries counted). They need no live traffic, administrator access, or private captures, and they run on GitHub on every push.
+- **My saved lab captures (`tests/test_real_captures.py`).** These run all three detectors and the single command on the eight captures behind the results in this README and compare the output line for line with the verified outputs in `tests/expected/`. The captures stay off GitHub because they hold MAC addresses and full network detail, so these tests skip there and run on my machine.
 
 ---
 
@@ -287,6 +302,56 @@ Validation:
 
 ---
 
+## DNS Tunneling Detector: Test and Results
+
+### Method
+
+- **The tunnel.** A short Python script on my lab target encoded 3,000 bytes of random data in base32, split it into 50-character labels, and sent each piece as a TXT query under a made-up `exfil.lab` domain, five queries a second. That is how DNS tunneling tools move data, but it is a simulation, not a real tunneling tool.
+- **Containment.** The queries went straight to my Proxmox host, which runs no DNS server. They crossed the lab wire and were refused, and nothing answered or forwarded them to the internet.
+- **The capture.** tcpdump on the Proxmox host recorded the target VM's own virtual interface, the way a network sensor sees traffic, not on the infected host itself.
+- **The false-positive check.** Five minutes of my own everyday DNS from my workstation, captured with tshark during normal use. That capture stays private because it lists the sites I visit. Only the numbers are reported here.
+
+### Results
+
+| Capture | DNS queries | Source/domain pairs | Flagged | Most unique subdomains | Longest average |
+|---|---|---|---|---|---|
+| Lab tunnel | 96 | 1 | 1 (the tunnel) | 96 | 52.9 |
+| My everyday DNS, 5 minutes | 94 | 29 | 0 | 4 | 25.0 |
+
+The tunnel was flagged with every query counted: 96 queries, 96 unique subdomains, all TXT. Nothing in my everyday DNS was flagged. The busiest normal domain had 4 unique subdomains against a threshold of 20.
+
+I also ran the DNS detector on the seven earlier captures. It found no DNS queries in any of them. I checked that with tshark using a wider filter (any DNS, or any UDP or TCP packet on port 53), and the only hits were TCP SYNs to port 53 from my scans, plus ICMP errors from the target quoting those SYNs. There were no DNS queries to find.
+
+### Finding 1: ICMP errors carry a copy of the query
+
+The capture held 121 packets: 96 queries and 25 ICMP "port unreachable" errors from the Proxmox host. Counting queries with tshark's `dns.flags.response == 0` filter gave **121**, not 96. Each ICMP error carries a copy of the query it refused, and tshark decodes that copy as DNS. A query count built on that filter would have been 26% too high, and every extra query would have been a duplicate.
+
+The detector counted 96. Scapy labels the quoted copy as a separate layer, and the reader only takes packets whose own UDP header is addressed to port 53.
+
+- **Why only 25 errors for 96 queries:** Linux rate-limits ICMP errors to any one host, so the Proxmox host refused the first burst and then about one query a second. Every query was still captured.
+- **Locked in:** the reader test now includes an ICMP error quoting a query. I loosened the reader on purpose to count any packet that contains DNS, and the test failed. I restored the file and it passed.
+- **Kept as a regression test:** the tunnel capture now has verified outputs for all three detectors, so if a change stops flagging it, or starts counting the ICMP copies, the real-capture tests fail.
+
+### Finding 2: one everyday name hit the length threshold
+
+One streaming-video host in my everyday DNS had a subdomain exactly 25 characters long, right at the length threshold. A rule on length alone would have flagged normal browsing. The detector didn't, because that domain had 1 unique subdomain, not 20. Requiring both conditions is what kept it quiet.
+
+### What the everyday capture can't show
+
+The capture includes my browser's check for whether it may use DNS over HTTPS, and lookups for a DNS-over-HTTPS provider. So some of my browsing DNS was likely encrypted inside HTTPS and never appeared in the capture. The everyday sample is the plain DNS my workstation sent in five minutes, not all of its lookups.
+
+### Tests
+
+Four new generated-capture tests run on GitHub. I broke the detector three ways on purpose and each break was caught:
+
+| Change I made on purpose | Test that failed |
+|---|---|
+| Counted subdomains with letter case | The test that both conditions are needed and letter case is ignored |
+| Alerted on either condition instead of both | That test, and the options test |
+| Counted DNS responses as queries | The reader test |
+
+---
+
 ## Limitations
 
 - **Small sample.** The threshold was tuned on one capture of each kind, in my lab, not on real network traffic.
@@ -294,27 +359,33 @@ Validation:
 - **An allowlist is trust.** A beacon to an allowlisted destination doesn't alert. The printed measurements and the summary count are the only signs, so every entry needs a reason and a periodic review.
 - **Beacons that change destination or port** are split into separate streams and may never reach 5 connections in one.
 - **Scans slower than one probe per 15 seconds** are not flagged, and neither are scans spread across many source addresses, since each source/target pair is judged on its own.
-- **TCP over IPv4 only.** UDP, ICMP, and IPv6 are ignored.
+- **Scan and beacon detectors: TCP over IPv4 only.** UDP, ICMP, and IPv6 are ignored.
 - **Capture size.** Both detectors stream packet records from disk, but keep SYN metadata in memory for grouping and sorting.
 - **Retry identity.** Distinct attempts that reuse the same addresses, ports, and initial sequence number within one capture will be merged.
 - **Reads saved captures only**, not live traffic.
+- **DNS detector: plain DNS over UDP and IPv4 only.** DNS over TCP, DNS over HTTPS, and DNS over TLS are invisible to it, so a tunnel through an encrypted resolver would not be seen.
+- **DNS thresholds come from a small sample.** One simulated tunnel and five minutes of one workstation's DNS. A slower tunnel that sends fewer than 20 unique names would not be flagged.
+- **Parent domains are the last two labels.** That groups `x.example.co.uk` under `co.uk`. The proper fix is the Public Suffix List.
 
 ## What I'd Improve Next
 
 - Testing against longer, mixed captures with several hosts and real background traffic.
+- Testing the DNS detector against a real tunneling tool, such as iodine or dnscat2, instead of a simulation.
+- Grouping DNS names by registered domain with the Public Suffix List.
 
 ## Files
 
 | File | Purpose |
 |---|---|
-| `pcapdetect.py` | Runs both detectors, or one with `--only`, in one command |
+| `pcapdetect.py` | Runs all three detectors, or one with `--only`, in one command |
 | `detect_scan.py` | Scan detector |
 | `detect_beacon.py` | Beacon detector |
-| `packets.py` | Shared capture reader that hands each SYN to the detectors |
+| `detect_dns.py` | DNS tunneling detector |
+| `packets.py` | Shared capture reader that hands each SYN and each DNS query to the detectors |
 | `read_packets.py` | Prints TCP packets from a capture, one line each |
 | `tests/test_detectors.py` | End-to-end tests with generated captures |
 | `tests/test_real_captures.py` | Compares output on my saved lab captures with the verified baseline |
-| `tests/expected/` | The 14 verified detector outputs the real-capture tests compare against |
+| `tests/expected/` | The 24 verified detector outputs the real-capture tests compare against |
 | `requirements.txt` | Pinned dependency: scapy 2.8.0, the version the results were produced with |
 | `.github/workflows/tests.yml` | Runs the automated tests on every push and pull request |
 | `LICENSE` | MIT License |
