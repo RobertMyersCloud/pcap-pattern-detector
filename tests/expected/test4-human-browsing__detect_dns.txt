@@ -1,0 +1,1 @@
+﻿Checked 0 DNS queries in 0 source/domain pair(s)

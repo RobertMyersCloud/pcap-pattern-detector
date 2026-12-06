@@ -27,7 +27,7 @@ def expected_lines(capture_name, detector):
 class RealCaptureTests(unittest.TestCase):
     def test_outputs_match_baseline(self):
         expected_files = sorted(EXPECTED.glob("*.txt"))
-        self.assertEqual(len(expected_files), 14)
+        self.assertEqual(len(expected_files), 21)
         for expected_file in expected_files:
             capture_name, detector = expected_file.stem.split("__")
             with self.subTest(capture=capture_name, detector=detector):
@@ -47,6 +47,8 @@ class RealCaptureTests(unittest.TestCase):
                     + expected_lines(capture_name, "detect_scan")
                     + ["", "== beacon detector =="]
                     + expected_lines(capture_name, "detect_beacon")
+                    + ["", "== dns detector =="]
+                    + expected_lines(capture_name, "detect_dns")
                 )
                 self.assertEqual(result.stdout.splitlines(), expected)
 

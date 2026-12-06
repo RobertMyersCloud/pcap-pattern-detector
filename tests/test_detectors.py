@@ -5,7 +5,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-from scapy.all import Ether, IP, TCP, wrpcap, wrpcapng
+from scapy.all import DNS, DNSQR, Ether, IP, Raw, TCP, UDP, wrpcap, wrpcapng
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = "192.0.2.10"
@@ -16,6 +16,14 @@ def packet(time, *, sport=50000, dport=443, seq=100, flags="S", src=CLIENT, dst=
     frame = Ether(src="02:00:00:00:00:01", dst="02:00:00:00:00:02") / IP(
         src=src, dst=dst
     ) / TCP(sport=sport, dport=dport, seq=seq, flags=flags)
+    frame.time = Decimal(str(time))
+    return frame
+
+
+def dns_query(time, name, *, qtype="A", src=CLIENT, sport=53000):
+    frame = Ether(src="02:00:00:00:00:01", dst="02:00:00:00:00:02") / IP(
+        src=src, dst=SERVER
+    ) / UDP(sport=sport, dport=53) / DNS(rd=1, qd=DNSQR(qname=name, qtype=qtype))
     frame.time = Decimal(str(time))
     return frame
 
@@ -176,6 +184,50 @@ class DetectorTests(unittest.TestCase):
                     allow = self.allowlist_file(folder, f"# header\n{line}\n")
                     error = self.run_capture("detect_beacon.py", [packet(1)], "--allow", allow, expected_code=2)
                     self.assertIn(f"line 2: {line!r} {message}", error)
-                    
+
+    def test_dns_flags_long_unique_subdomains_under_one_domain(self):
+        frames = [dns_query(i, f"{i:02d}{'a' * 30}.exfil.lab", qtype="TXT") for i in range(20)]
+        frames += [dns_query(30 + i, name) for i, name in enumerate(("www.example.com", "mail.example.com", "www.example.com"))]
+        output = self.run_capture("detect_dns.py", frames)
+        self.assertIn(f"DNS TUNNEL SUSPECTED: {CLIENT} -> *.exfil.lab", output)
+        self.assertIn("20 queries, 20 unique subdomains, average length 32.0", output)
+        self.assertIn("20 of 20 queries asked for TXT or NULL records", output)
+        self.assertIn(f"not flagged: {CLIENT} -> *.example.com", output)
+        self.assertIn("3 queries, 2 unique subdomains, average length 3.5", output)
+        self.assertIn("Checked 23 DNS queries in 2 source/domain pair(s)", output)
+
+    def test_dns_needs_many_and_long_subdomains_and_ignores_case(self):
+        many_short = [dns_query(i, f"h{i:02d}.cdn.lab") for i in range(25)]
+        few_long = [dns_query(i, f"{'b' * 40}{i}.long.lab") for i in range(3)]
+        case_only = [dns_query(i, f"{'C' if i % 2 else 'c'}{'d' * 39}.case.lab") for i in range(25)]
+        output = self.run_capture("detect_dns.py", many_short + few_long + case_only)
+        self.assertNotIn("DNS TUNNEL SUSPECTED", output)
+        self.assertIn("25 queries, 25 unique subdomains, average length 3.0", output)
+        self.assertIn("3 queries, 3 unique subdomains, average length 41.0", output)
+        self.assertIn("25 queries, 1 unique subdomains, average length 40.0", output)
+
+    def test_dns_options_change_the_thresholds(self):
+        frames = [dns_query(i, f"{i:02d}{'a' * 18}.exfil.lab") for i in range(10)]
+        self.assertIn("not flagged", self.run_capture("detect_dns.py", frames))
+        output = self.run_capture("detect_dns.py", frames, "--min-unique", "10", "--min-length", "20")
+        self.assertIn(f"DNS TUNNEL SUSPECTED: {CLIENT} -> *.exfil.lab", output)
+        output = self.run_capture("pcapdetect.py", frames, "--only", "dns", "--min-unique", "10", "--min-length", "21")
+        self.assertIn("== dns detector ==", output)
+        self.assertIn(f"not flagged: {CLIENT} -> *.exfil.lab", output)
+        for option, value in (("--min-unique", "1"), ("--min-length", "0")):
+            with self.subTest(option=option):
+                error = self.run_capture("detect_dns.py", frames, option, value, expected_code=2)
+                self.assertIn("must be", error)
+
+    def test_dns_reader_counts_only_queries(self):
+        response = Ether() / IP(src=SERVER, dst=CLIENT) / UDP(sport=53, dport=53) / DNS(
+            qr=1, qd=DNSQR(qname="www.example.com")
+        )
+        garbage = Ether() / IP(src=CLIENT, dst=SERVER) / UDP(sport=53001, dport=53) / Raw(b"\x00\x01garbage")
+        frames = [dns_query(1, "www.example.com"), response, garbage, packet(2, dport=53)]
+        output = self.run_capture("detect_dns.py", frames)
+        self.assertIn("Checked 1 DNS queries in 1 source/domain pair(s)", output)
+
+
 if __name__ == "__main__":
     unittest.main()
