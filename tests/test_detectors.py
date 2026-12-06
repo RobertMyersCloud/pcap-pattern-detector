@@ -5,7 +5,7 @@ import unittest
 from decimal import Decimal
 from pathlib import Path
 
-from scapy.all import DNS, DNSQR, Ether, IP, Raw, TCP, UDP, wrpcap, wrpcapng
+from scapy.all import DNS, DNSQR, ICMP, Ether, IP, Raw, TCP, UDP, wrpcap, wrpcapng
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT = "192.0.2.10"
@@ -225,7 +225,8 @@ class DetectorTests(unittest.TestCase):
         )
         garbage = Ether() / IP(src=CLIENT, dst=SERVER) / UDP(sport=53001, dport=53) / Raw(b"\x00\x01garbage")
         frames = [dns_query(1, "www.example.com"), response, garbage, packet(2, dport=53)]
-        output = self.run_capture("detect_dns.py", frames)
+        quoted = Ether() / IP(src=SERVER, dst=CLIENT) / ICMP(type=3, code=3) / bytes(frames[0][IP])
+        output = self.run_capture("detect_dns.py", frames + [quoted])
         self.assertIn("Checked 1 DNS queries in 1 source/domain pair(s)", output)
 
 

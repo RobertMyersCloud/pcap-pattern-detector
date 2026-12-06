@@ -1,0 +1,4 @@
+﻿DNS TUNNEL SUSPECTED: 10.10.20.40 -> *.exfil.lab
+  96 queries, 96 unique subdomains, average length 52.9
+  96 of 96 queries asked for TXT or NULL records
+Checked 96 DNS queries in 1 source/domain pair(s)

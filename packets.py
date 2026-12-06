@@ -12,6 +12,7 @@ def syn_attempts(capture):
                 ip, tcp = pkt[IP], pkt[TCP]
                 yield pkt.time, ip.src, ip.dst, tcp.sport, tcp.dport, tcp.seq
 
+
 def dns_queries(capture):
     """Yield (time, src, dst, name, qtype) for each IPv4 UDP DNS query sent to port 53."""
     with PcapReader(capture) as packets:
