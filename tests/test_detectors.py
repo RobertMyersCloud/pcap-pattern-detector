@@ -137,5 +137,45 @@ class DetectorTests(unittest.TestCase):
         self.assertIn(f"not flagged: {CLIENT} -> {SERVER}", output)
         error = self.run_capture("pcapdetect.py", frames, "--max-jitter", "30", expected_code=2)
         self.assertIn("must be", error)
+
+    def allowlist_file(self, folder, text):
+        path = Path(folder) / "allow list.txt"
+        path.write_text(text, encoding="utf-8-sig")
+        return str(path)
+
+    def test_beacon_allowlist_suppresses_only_matching_streams(self):
+        frames = [packet(t, sport=50000 + i, seq=100 + i) for i, t in enumerate(range(0, 50, 10))]
+        frames += [packet(t, sport=51000 + i, seq=200 + i, dport=8443) for i, t in enumerate(range(0, 50, 10))]
+        frames += [packet(t, sport=52000 + i, seq=300 + i, dport=80) for i, t in enumerate((0, 1, 2, 3, 100))]
+        output = self.run_capture("detect_beacon.py", frames)
+        self.assertNotIn("Allowlist", output)
+        with tempfile.TemporaryDirectory() as folder:
+            allow = self.allowlist_file(folder, f"# known service\n{SERVER}:443  # health check\n")
+            output = self.run_capture("detect_beacon.py", frames, "--allow", allow)
+            self.assertIn(f"allowed (allowlist): {CLIENT} -> {SERVER}:443", output)
+            self.assertIn(f"BEACON SUSPECTED: {CLIENT} -> {SERVER}:8443", output)
+            self.assertIn("1 stream(s) that would have alerted were allowed", output)
+            allow = self.allowlist_file(folder, f"{SERVER}\n")
+            output = self.run_capture("pcapdetect.py", frames, "--only", "beacon", "--allow", allow)
+            self.assertNotIn("BEACON SUSPECTED", output)
+            self.assertIn(f"not flagged: {CLIENT} -> {SERVER}:80", output)
+            self.assertIn("2 stream(s) that would have alerted were allowed", output)
+
+    def test_bad_allowlist_files_are_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = str(Path(folder) / "missing.txt")
+            error = self.run_capture("detect_beacon.py", [packet(1)], "--allow", missing, expected_code=2)
+            self.assertIn("cannot read", error)
+            bad_lines = (
+                ("10.10.30.999", "is not an IPv4 address"),
+                (f"{SERVER}:0", "needs a port from 1 to 65535"),
+                (f"{SERVER}:https", "needs a port from 1 to 65535"),
+            )
+            for line, message in bad_lines:
+                with self.subTest(line=line):
+                    allow = self.allowlist_file(folder, f"# header\n{line}\n")
+                    error = self.run_capture("detect_beacon.py", [packet(1)], "--allow", allow, expected_code=2)
+                    self.assertIn(f"line 2: {line!r} {message}", error)
+                    
 if __name__ == "__main__":
     unittest.main()
