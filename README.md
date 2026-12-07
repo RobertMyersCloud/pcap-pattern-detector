@@ -7,7 +7,7 @@ Three small Python detectors that read a packet capture and flag three behaviors
 ## At a Glance
 - **What I did:** Wrote a scan detector, a beacon detector, and a DNS tunneling detector in Python with scapy, generated new test traffic on my lab range, and recorded what each detector caught, missed, and got wrong.
 - **What it shows:** Turning a manual packet-analysis finding into a repeatable detection rule, then testing that rule against traffic it wasn't built around and tuning it from measured results.
-- **What I found:** The first scan detector could be hidden by a single later connection, because it measured a host's whole time in the capture instead of a time window. The beacon detector counted retried SYNs as new connections. Both are fixed, and each fix was checked against the earlier results so nothing that worked before broke.
+- **What I found:** The first scan detector could be hidden by a single later connection, because it measured a host's whole time in the capture instead of a time window. The beacon detector counted retried SYNs as new connections. Both are fixed, and each fix was checked against the earlier results so nothing that worked before broke. In a 12-hour overnight capture with all three attacks mixed into my workstation's real traffic, all three were caught. The scan and DNS detectors raised no false alerts, and the beacon detector raised five, all legitimate scheduled Windows and browser traffic that I traced to its source.
 - **Why it matters for detection and response:** A rule that has only been tested on the traffic it was written for hasn't really been tested. Most of the useful findings here came from the tests built to make the detectors fail.
 
 ---
@@ -352,11 +352,62 @@ Four new generated-capture tests run on GitHub. I broke the detector three ways 
 
 ---
 
+## Overnight Mixed Capture: Scored Results
+
+Every earlier test ran on a short capture built around one behavior. This one put all three attacks into 12 hours of real traffic and scored each detector against a log of exactly when each attack ran.
+
+### Setup
+
+- **Sensor.** tshark on my Windows workstation recorded its lab network interface for 12 hours. My workstation's everyday traffic, including its internet traffic, goes through that interface.
+- **Capture filter.** Only TCP SYNs, port 53, and ICMP were kept, which is everything the detectors read. No web content or payloads were recorded.
+- **Attacker.** All three attacks came from my lab target VM, aimed at my workstation. No attack traffic was sent from the workstation itself.
+- **Ground truth.** Each attack logged its start and end time in UTC.
+
+| Attack | When (UTC) | Detail |
+|---|---|---|
+| Port scan | 23:27:34 to 23:28:05 | TCP ports 1 to 100, one attempt each |
+| DNS tunnel | 23:29:02 to 23:29:21 | 96 TXT queries carrying 3,000 random bytes |
+| Beacon | 23:30:07 to 00:29:19 | 60 connections to port 8443, every 60 seconds with ±10% random jitter |
+
+Before running the detectors, I checked with tshark that every attack was in the capture: exactly 100 scan SYNs, 60 beacon SYNs, and 96 tunnel queries. Around them were 7,608 background SYNs and 3,770 background DNS queries from my workstation.
+
+### Results
+
+| Detector | Attack | Caught | Checked in total | False alerts |
+|---|---|---|---|---|
+| Scan | Port scan | Yes, 100 ports in 29.8 seconds | 286 source/destination pairs | 0 |
+| DNS | DNS tunnel | Yes, 96 queries, 96 unique subdomains, average length 52.9 | 3,866 queries in 33 source/domain pairs | 0 |
+| Beacon | Beacon | Yes, 60 connections every 60.19 seconds, jitter 6.5% | 387 streams | 5 |
+
+### The five beacon false alerts
+
+I traced each one to its source with evidence from the workstation itself: the DNS lookups in the capture for the internet addresses, and Windows' own record of which process owned the connection for the local ones.
+
+| Traffic | Interval | Jitter | Source |
+|---|---|---|---|
+| Print Spooler polling a household printer | 44 seconds, 979 attempts | 0.0% | The `spoolsv` process, stuck in `SynSent` because my lab firewall blocks the lab from reaching the household network |
+| Certificate revocation list download | About an hour | 1.6% | DNS lookup for a certificate authority's revocation list, over plain HTTP |
+| Windows Delivery Optimization, two peers | 20 minutes | 0.0% | Port 7680, the port the `DoSvc` service listens on |
+| Browser background services | 30 minutes | 0.0% | DNS lookups for the browser's settings and update services on a content network |
+
+- **Legitimate software was more regular than the attack.** The simulated beacon had 6.5% jitter. Four of the five legitimate streams had 0.0%. Timing alone can't separate a beacon from a scheduled service.
+- **One false alert came from my own network layout.** The workstation now reaches the network through the lab, so its printer is unreachable and the spooler retried all night. That also accounts for most of the 4,525 retried SYNs the beacon detector ignored.
+- **One peer address isn't on any of my networks.** The process is confirmed as Delivery Optimization, but I didn't confirm why it remembers that peer. It may be from another network the workstation joined.
+
+### Allowlisting the investigated traffic
+
+I put the five investigated destinations in an allowlist, each as `DST:PORT` with the reason on the same line, and reran the beacon detector. All five were reported as `allowed (allowlist)`, the summary counted 5, and the attack was still the only `BEACON SUSPECTED`.
+
+The capture, the ground-truth log, and the allowlist stay private, because they hold my workstation's real traffic and addresses.
+
+---
+
 ## Limitations
 
-- **Small sample.** The threshold was tuned on one capture of each kind, in my lab, not on real network traffic.
+- **Small sample.** The thresholds were tuned on one capture of each kind in my lab, then checked against one 12-hour night of one workstation's traffic, not a network with many users.
 - **Legitimate scheduled traffic will be flagged** unless it is allowlisted. Update checks, health monitors, and polling agents really are periodic. A beacon alert is a lead for an analyst, not a verdict.
 - **An allowlist is trust.** A beacon to an allowlisted destination doesn't alert. The printed measurements and the summary count are the only signs, so every entry needs a reason and a periodic review.
+- **Allowlist entries are IP addresses.** Services on content networks rotate addresses. The browser's services resolved to four addresses overnight and only one was flagged, so another night could flag a different one.
 - **Beacons that change destination or port** are split into separate streams and may never reach 5 connections in one.
 - **Scans slower than one probe per 15 seconds** are not flagged, and neither are scans spread across many source addresses, since each source/target pair is judged on its own.
 - **Scan and beacon detectors: TCP over IPv4 only.** UDP, ICMP, and IPv6 are ignored.
@@ -369,7 +420,7 @@ Four new generated-capture tests run on GitHub. I broke the detector three ways 
 
 ## What I'd Improve Next
 
-- Testing against longer, mixed captures with several hosts and real background traffic.
+- Allowlisting by hostname, matched to the DNS lookups in the same capture, so services that rotate addresses stay covered.
 - Testing the DNS detector against a real tunneling tool, such as iodine or dnscat2, instead of a simulation.
 - Grouping DNS names by registered domain with the Public Suffix List.
 
